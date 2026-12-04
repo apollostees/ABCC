@@ -1,0 +1,4 @@
+openai-whisper
+better-profanity
+PySide6
+pyinstaller

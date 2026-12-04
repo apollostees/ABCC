@@ -1,0 +1,27 @@
+# Build output (rebuild with build_app.sh)
+build/
+dist/
+ABCC.app/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Audio, transcripts, generated output — keep out of git
+*.aax
+*.mp3
+*.m4a
+*.aac
+*.wav
+*.flac
+*.ogg
+*.opus
+*.transcript.json
+*-clean.*
+*.report.txt
+
+# Misc
+*.log
+.DS_Store
+.claude/
