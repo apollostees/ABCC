@@ -40,3 +40,14 @@ No test suite. Verified 2026-12-04:
 - The bundle launches from `open` and shows as "ABCC" in the menu bar.
 
 **Not yet exercised:** a full real AAX conversion through the GUI, and a chained run on a real converted book.
+
+## Next steps
+
+Planned work, in this order (decided 2026-12-05):
+
+1. **Use the Mac's GPU for transcription.** `openai-whisper` runs on the CPU only on macOS (it uses CUDA or the CPU, not Apple's GPU), which makes cleaning a full book slow. Switch `ab_cleaner.transcribe()` to an Apple Silicon build such as `mlx-whisper`, which supports `word_timestamps=True`, the thing the whole mute pipeline depends on (see AB-CLEANER's CLAUDE.md on why timestamps are required).
+   - Before switching, run both on the same sample and compare the flagged words and mute timestamps, so results don't change unnoticed.
+   - Keep the transcript-cache JSON format compatible, or invalidate old caches deliberately.
+   - Re-check that the frozen `.app` still builds and runs. MLX brings its own native libraries; check PyInstaller collects them, and whether torch can then be dropped to shrink the bundle.
+2. **Show progress during conversion.** `aax_convert.convert()` runs ffmpeg with `capture_output=True`, so the log sits on "Converting…" for minutes with no feedback. Add `-progress pipe:1` (or parse the `time=` lines ffmpeg writes to stderr), compare against the probed duration, and print percent and an ETA. Match the cleaner's `└─ xx.x%  ·  ETA ~Mm SSs` style so both stages look the same in the log.
+   - Keep the error path (the stderr tail on failure) working.
