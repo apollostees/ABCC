@@ -380,6 +380,7 @@ class MainWindow(QWidget):
             "settings on the Clean Audio tab. Produces <name>-clean.mp3 alongside it\n"
             "(or in the Clean Audio tab's output folder, if one is set)."
         )
+        self.chain_check.setChecked(True)
         lay.addWidget(self.chain_check)
 
         self.preview_btn = QPushButton("Preview Info")
