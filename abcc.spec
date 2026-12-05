@@ -1,7 +1,7 @@
 # PyInstaller spec for ABCC.app — build with:  bash build_app.sh
 # -*- mode: python ; coding: utf-8 -*-
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
 
 datas = [
     ("profanity_wordlist.txt", "."),
@@ -10,12 +10,19 @@ datas = [
 ]
 datas += collect_data_files("whisper")          # mel_filters.npz, *.tiktoken
 datas += collect_data_files("better_profanity") # its built-in word list
+# MLX (Apple Silicon GPU transcription): no PyInstaller hook exists, so collect by hand.
+# libmlx.dylib needs mlx.metallib (its GPU kernels) alongside it.
+datas += collect_data_files("mlx", includes=["lib/*.metallib"])
+datas += collect_data_files("mlx_whisper")       # mel_filters.npz, *.tiktoken
+binaries = collect_dynamic_libs("mlx")
 
 a = Analysis(
     ["abcc.py"],
     pathex=["."],
     datas=datas,
-    hiddenimports=["aax_convert", "ab_cleaner", "abcc_gui", "whisper", "better_profanity"],
+    binaries=binaries,
+    hiddenimports=["aax_convert", "ab_cleaner", "abcc_gui", "progress", "whisper", "better_profanity",
+                   *collect_submodules("mlx"), *collect_submodules("mlx_whisper")],
     excludes=["tkinter", "gradio", "matplotlib", "IPython", "pytest"],
     noarchive=False,
 )

@@ -130,17 +130,47 @@ class _ProgressWriter:
 
 # ── Step 1: Transcribe ────────────────────────────────────────────────────────
 
-def transcribe(audio_path: Path, model_name: str, language: str, cache_path: Path) -> dict:
+ENGINES = ('auto', 'mlx', 'torch')
+
+
+def resolve_engine(engine: str) -> str:
+    """'mlx' = mlx-whisper on the Apple Silicon GPU; 'torch' = openai-whisper on
+    the CPU. 'auto' picks mlx when it's installed and usable, else torch."""
+    if engine != 'auto':
+        return engine
+    import platform
+    if sys.platform == 'darwin' and platform.machine() == 'arm64':
+        try:
+            import mlx_whisper  # noqa: F401
+            return 'mlx'
+        except ImportError:
+            pass
+    return 'torch'
+
+
+def mlx_repo(model_name: str) -> str:
+    return f"mlx-community/whisper-{model_name}-mlx"
+
+
+def transcribe(audio_path: Path, model_name: str, language: str, cache_path: Path,
+               engine: str = 'auto') -> dict:
     if cache_path.exists():
         print(f"  Cached transcript found: {cache_path.name}")
         print(f"  Delete it to force a fresh transcription.")
         with open(cache_path) as f:
             return json.load(f)
 
+    engine = resolve_engine(engine)
     try:
-        import whisper
+        if engine == 'mlx':
+            import mlx.core as mx
+            import mlx_whisper
+            from mlx_whisper.transcribe import ModelHolder
+        else:
+            import whisper
     except ImportError:
-        print("ERROR: openai-whisper not installed.  Run: pip install openai-whisper")
+        pkg = 'mlx-whisper' if engine == 'mlx' else 'openai-whisper'
+        print(f"ERROR: {pkg} not installed.  Run: pip install {pkg}")
         sys.exit(1)
 
     duration = _audio_duration(audio_path)
@@ -150,9 +180,15 @@ def transcribe(audio_path: Path, model_name: str, language: str, cache_path: Pat
         dur_str = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
         print(f"  Audio duration: {dur_str}")
 
-    print(f"  Loading Whisper model '{model_name}'…  (first run downloads the model weights)")
+    where = 'GPU (MLX)' if engine == 'mlx' else 'CPU'
+    print(f"  Loading Whisper model '{model_name}' on {where}…  (first run downloads the model weights)")
     progress.stage('Loading Whisper model')
-    model = whisper.load_model(model_name)
+    if engine == 'mlx':
+        # Load (and on first use download) now, so the stage above is accurate;
+        # mlx_whisper.transcribe() reuses the model held here.
+        ModelHolder.get_model(mlx_repo(model_name), mx.float16)
+    else:
+        model = whisper.load_model(model_name)
     progress.stage('Transcribing', 0.0 if duration else None)
 
     print(f"  Transcribing {audio_path.name}…")
@@ -160,13 +196,23 @@ def transcribe(audio_path: Path, model_name: str, language: str, cache_path: Pat
     old_stdout = sys.stdout
     sys.stdout = _ProgressWriter(duration or 0.0, start, old_stdout)
     try:
-        result = model.transcribe(
-            str(audio_path),
-            word_timestamps=True,
-            language=language if language != 'auto' else None,
-            verbose=True,
-            fp16=False,   # avoids fp16 warnings on CPU / Apple Silicon via MPS
-        )
+        lang = language if language != 'auto' else None
+        if engine == 'mlx':
+            result = mlx_whisper.transcribe(
+                str(audio_path),
+                path_or_hf_repo=mlx_repo(model_name),
+                word_timestamps=True,
+                language=lang,
+                verbose=True,
+            )
+        else:
+            result = model.transcribe(
+                str(audio_path),
+                word_timestamps=True,
+                language=lang,
+                verbose=True,
+                fp16=False,   # avoids fp16 warnings on CPU
+            )
     finally:
         sys.stdout = old_stdout
 
@@ -260,13 +306,23 @@ def merge_segments(hits: list[dict]) -> list[tuple[float, float]]:
 
 # ── Step 4: Apply silence with ffmpeg ─────────────────────────────────────────
 
+MUTE_TERMS_PER_FILTER = 50   # well under ffmpeg's 100-term expression limit
+
+
 def apply_silence(
     input_path: Path,
     output_path: Path,
     segments: list[tuple[float, float]],
 ) -> None:
-    conditions  = '+'.join(f'between(t,{s:.4f},{e:.4f})' for s, e in segments)
-    af          = f"volume=enable='{conditions}':volume=0"
+    # ffmpeg (9.x) rejects an expression with more than 100 terms ("Cannot
+    # allocate memory"), so split the mutes across a chain of volume filters,
+    # each muting its own batch of segments. Together they silence the same
+    # spans a single filter would.
+    batch = MUTE_TERMS_PER_FILTER
+    af = ','.join(
+        "volume=enable='" + '+'.join(f'between(t,{s:.4f},{e:.4f})' for s, e in segments[i:i + batch]) + "':volume=0"
+        for i in range(0, len(segments), batch)
+    )
     codec_flags = CODEC_FLAGS.get(output_path.suffix.lower(), ['-c:a', 'libmp3lame', '-q:a', '2'])
 
     cmd = [
@@ -370,6 +426,9 @@ def main() -> None:
                         help='Disable the built-in profanity list; use only --words / --wordlist')
     parser.add_argument('--report', action='store_true',
                         help='Save a timestamped report as <output>.report.txt')
+    parser.add_argument('--engine', default='auto', choices=ENGINES,
+                        help='Transcription engine: mlx (Apple Silicon GPU), torch (CPU), '
+                             'or auto = mlx when available  (default: auto)')
     parser.add_argument('--cache-dir',
                         help='Directory for transcript cache  (default: same folder as input)')
 
@@ -408,7 +467,8 @@ def main() -> None:
     print(f"  AB-CLEANER")
     print(f"  Input  : {input_path.name}")
     print(f"  Output : {output_path.name}")
-    print(f"  Model  : {args.model}   Padding: {args.padding}s   Language: {args.language}")
+    print(f"  Model  : {args.model}   Padding: {args.padding}s   Language: {args.language}"
+          f"   Engine: {resolve_engine(args.engine)}")
     if custom_words:
         print(f"  Extra words : {', '.join(custom_words)}")
     if args.no_defaults:
@@ -420,7 +480,7 @@ def main() -> None:
     # ── 1. Transcribe ─────────────────────────────────────────────────────────
     print("\n[1/4]  Transcribing…")
     progress.stage('Preparing')
-    result = transcribe(input_path, args.model, args.language, cache_path)
+    result = transcribe(input_path, args.model, args.language, cache_path, args.engine)
 
     # ── 2. Detect profanity ───────────────────────────────────────────────────
     print("\n[2/4]  Detecting profanity…")
