@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from datetime import timedelta
 
+import progress
+
 # Ensure Homebrew binaries are on PATH for all subprocesses (including Whisper's
 # internal ffmpeg calls), since .app launchers inherit a minimal shell environment.
 for _brew_bin in ('/opt/homebrew/bin', '/usr/local/bin'):
@@ -113,6 +115,7 @@ class _ProgressWriter:
                     pct     = min(pos / self.duration * 100, 100)
                     if elapsed > 0 and pos > 0:
                         eta      = elapsed / pos * max(self.duration - pos, 0)
+                        progress.stage('Transcribing', pct, eta, out=self.inner)
                         mm, ss   = divmod(int(eta), 60)
                         self.inner.write(f'    └─ {pct:5.1f}%  ·  ETA ~{mm}m {ss:02d}s\n')
             self.inner.flush()
@@ -148,7 +151,9 @@ def transcribe(audio_path: Path, model_name: str, language: str, cache_path: Pat
         print(f"  Audio duration: {dur_str}")
 
     print(f"  Loading Whisper model '{model_name}'…  (first run downloads the model weights)")
+    progress.stage('Loading Whisper model')
     model = whisper.load_model(model_name)
+    progress.stage('Transcribing', 0.0 if duration else None)
 
     print(f"  Transcribing {audio_path.name}…")
     start      = time.time()
@@ -278,9 +283,9 @@ def apply_silence(
         str(output_path),
     ]
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        print(f"\nffmpeg error:\n{result.stderr[-3000:]}")
+    returncode, stderr = progress.run_ffmpeg(cmd, _audio_duration(input_path) or 0.0, 'Muting profanity')
+    if returncode != 0:
+        print(f"\nffmpeg error:\n{stderr[-3000:]}")
         sys.exit(1)
 
 
@@ -414,10 +419,12 @@ def main() -> None:
 
     # ── 1. Transcribe ─────────────────────────────────────────────────────────
     print("\n[1/4]  Transcribing…")
+    progress.stage('Preparing')
     result = transcribe(input_path, args.model, args.language, cache_path)
 
     # ── 2. Detect profanity ───────────────────────────────────────────────────
     print("\n[2/4]  Detecting profanity…")
+    progress.stage('Detecting profanity')
     check = build_checker(custom_words, args.no_defaults)
     hits  = find_hits(result, check, args.padding)
     print(f"       {len(hits)} word(s) flagged.")

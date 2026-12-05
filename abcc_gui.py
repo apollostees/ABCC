@@ -21,8 +21,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, QSize, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
+from PySide6.QtCore import QEasingCurve, QRectF, QSize, Qt, QThread, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -63,7 +63,8 @@ MODELS = [
     "large", "large-v2", "large-v3",
 ]
 AUDIO_FILTER = "Audio Files (*.mp3 *.m4a *.aac *.wav *.flac *.ogg *.opus)"
-OUTPUT_MARKER = "@@OUTPUT\t"
+OUTPUT_MARKER   = "@@OUTPUT\t"
+PROGRESS_MARKER = "@@PROGRESS\t"   # see progress.py
 
 # ── Theme ──────────────────────────────────────────────────────────────────────
 # Charcoal / orange / white. Base colors sampled from the reference image;
@@ -188,7 +189,7 @@ class JobWorker(QThread):
         self.cancelled = False
 
     def run(self) -> None:
-        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        env = dict(os.environ, PYTHONUNBUFFERED="1", ABCC_GUI="1")
         try:
             # New session → own process group, so cancel can take down
             # ffmpeg/whisper children too, not just the worker process.
@@ -234,6 +235,139 @@ class JobWorker(QThread):
                 os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
             except (ProcessLookupError, PermissionError):
                 pass
+
+
+def _short_eta(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    if h:
+        return f"{h}h {m:02d}m"
+    return f"{m}m" if m >= 5 else (f"{m}m {s:02d}s" if m else f"{s}s")
+
+
+class ProgressRing(QWidget):
+    """Circular progress indicator: gray track, orange arc, big percentage,
+    stage name and time left underneath. set_busy() spins an arc for stages
+    with no percentage (loading the model, reading file info)."""
+
+    MAX_SIDE = 280
+    THICK    = 14
+
+    def __init__(self):
+        super().__init__()
+        self._shown = 0.0            # arc fraction currently drawn (animated)
+        self._center = ""            # big text
+        self._title = "Idle"         # stage line
+        self._detail = ""            # time-left line
+        self._busy = False
+        self._spin = 0.0
+        self.setMinimumSize(150, 150)
+
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(400)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+
+    # ── public API ─────────────────────────────────────────────────────
+    def set_value(self, pct: float, title: str, detail: str = "") -> None:
+        self._stop_spin()
+        self._center, self._title, self._detail = f"{pct:.0f}%", title, detail
+        self._animate_to(pct / 100)
+
+    def set_busy(self, title: str) -> None:
+        self._center, self._title, self._detail = "…", title, ""
+        self._anim.stop()
+        self._shown = 0.0
+        if not self._busy:
+            self._busy = True
+            self._timer.start()
+        self.update()
+
+    def finish(self, status: str) -> None:
+        """End state from the window's status text (Done / Failed / Cancelled / Idle)."""
+        self._stop_spin()
+        if status == "Done":
+            self._center, self._title, self._detail = "✓", "Done", ""
+            self._animate_to(1.0)
+        else:
+            self._center = "✗" if status in ("Failed", "Cancelled") else ""
+            self._title, self._detail = status, ""
+            self._animate_to(0.0)
+
+    # ── internals ──────────────────────────────────────────────────────
+    def _stop_spin(self) -> None:
+        if self._busy:
+            self._busy = False
+            self._timer.stop()
+
+    def _animate_to(self, frac: float) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(float(self._shown))
+        self._anim.setEndValue(float(frac))
+        self._anim.start()
+
+    def _on_anim(self, v) -> None:
+        self._shown = float(v)
+        self.update()
+
+    def _tick(self) -> None:
+        self._spin = (self._spin + 4.0) % 360
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.MAX_SIDE, self.MAX_SIDE)
+
+    def paintEvent(self, event) -> None:
+        side = min(self.width(), self.height(), self.MAX_SIDE) - 8
+        if side < 60:
+            return
+        t = self.THICK
+        rect = QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side).adjusted(t/2, t/2, -t/2, -t/2)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        pen = QPen(QColor(C_BORDER), t)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawEllipse(rect)
+
+        pen.setColor(QColor(C_ORANGE))
+        p.setPen(pen)
+        if self._busy:
+            p.drawArc(rect, int((90 - self._spin) * 16), -90 * 16)
+        elif self._shown >= 0.999:
+            p.drawEllipse(rect)
+        elif self._shown > 0.001:
+            p.drawArc(rect, 90 * 16, int(-self._shown * 360 * 16))
+
+        inner = rect.adjusted(t, t, -t, -t)
+        big = QFont(self.font())
+        big.setPixelSize(max(18, int(side * 0.22)))
+        big.setWeight(QFont.Weight.Light)
+        small = QFont(self.font())
+        small.setPixelSize(max(11, int(side * 0.06)))
+
+        big_h = QFontMetrics(big).height()
+        small_h = QFontMetrics(small).height()
+        block = big_h + small_h * 2
+        y = inner.center().y() - block / 2
+
+        p.setFont(big)
+        p.setPen(QColor(C_WHITE))
+        p.drawText(QRectF(inner.x(), y, inner.width(), big_h), Qt.AlignmentFlag.AlignCenter, self._center)
+        p.setFont(small)
+        fm = QFontMetrics(small)
+        width = int(inner.width() * 0.86)
+        p.setPen(QColor(C_MUTED))
+        for i, text in enumerate((self._title, self._detail)):
+            if text:
+                p.drawText(QRectF(inner.x(), y + big_h + i * small_h, inner.width(), small_h),
+                           Qt.AlignmentFlag.AlignCenter, fm.elidedText(text, Qt.TextElideMode.ElideRight, width))
+        p.end()
 
 
 class LogoWidget(QWidget):
@@ -295,6 +429,7 @@ class MainWindow(QWidget):
         self._current_clean: tuple[Path, Path] | None = None         # (input, output)
         self._clean_results: list[tuple[Path, str]] = []             # (path, "cleaned"|"no-hits"|"failed")
         self._reveal_target: Path | None = None
+        self._clean_pos = (0, 0)                                      # (n, total) of the running clean job
         self._reveal_select = False
 
         root = QHBoxLayout(self)
@@ -313,10 +448,14 @@ class MainWindow(QWidget):
         mono.setStyleHint(QFont.StyleHint.Monospace)
         mono.setPointSize(11)
         self.log_edit.setFont(mono)
-        right.addWidget(self.log_edit, stretch=1)
+        right.addWidget(self.log_edit, stretch=1)          # top third
+
+        self.ring = ProgressRing()
+        right.addWidget(self.ring, stretch=2)              # bottom two-thirds
 
         self.status_label = QLabel("Idle")
         self.status_label.setObjectName("statusLabel")
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         right.addWidget(self.status_label)
 
         btn_row = QHBoxLayout()
@@ -474,7 +613,27 @@ class MainWindow(QWidget):
         if line.startswith(OUTPUT_MARKER):
             self._converted.append(Path(line[len(OUTPUT_MARKER):].strip()))
             return
+        if line.startswith(PROGRESS_MARKER):
+            self._on_progress(line[len(PROGRESS_MARKER):].rstrip("\n").split("\t"))
+            return
+        if line.lstrip().startswith("└─"):
+            return          # per-10% / per-segment ETA lines — the ring shows this now
         self._append_log(line)
+
+    def _on_progress(self, fields: list[str]) -> None:
+        name, pct, eta, item = (fields + ["", "-1", "-1", ""])[:4]
+        if self._job_kind == "clean" and self._clean_pos[1] > 1:
+            item = f"{self._clean_pos[0]}/{self._clean_pos[1]}"
+        title = name + (f" · {item.replace('/', ' of ')}" if item else "")
+        try:
+            pct_v, eta_v = float(pct), float(eta)
+        except ValueError:
+            pct_v, eta_v = -1.0, -1.0
+        if pct_v < 0:
+            self.ring.set_busy(title)
+        else:
+            detail = f"~{_short_eta(eta_v)} left" if eta_v >= 0 and pct_v < 100 else ""
+            self.ring.set_value(pct_v, title, detail)
 
     # ── pickers ──────────────────────────────────────────────────────────────
 
@@ -568,6 +727,9 @@ class MainWindow(QWidget):
         self.cancel_btn.setEnabled(running)
         if running:
             self.reveal_btn.setEnabled(False)
+            self.ring.set_busy("Starting")
+        else:
+            self.ring.finish(status)
         self.status_label.setText(status)
 
     def _run(self, kind: str, cmd: list[str]) -> None:
@@ -655,6 +817,7 @@ class MainWindow(QWidget):
         total = len(self._clean_results) + len(self._clean_queue) + 1
         n = len(self._clean_results) + 1
         prefix = f"Cleaning {n}/{total}: " if total > 1 else "Cleaning: "
+        self._clean_pos = (n, total)
         self._set_running(True, prefix + input_path.name)
         self._run("clean", cmd)
 

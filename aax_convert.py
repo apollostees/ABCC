@@ -36,6 +36,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import progress
+
 # Ensure Homebrew binaries are on PATH for all subprocesses.
 for _brew_bin in ('/opt/homebrew/bin', '/usr/local/bin'):
     if _brew_bin not in os.environ.get('PATH', ''):
@@ -417,14 +419,14 @@ def convert(
         str(output_path),
     ]
 
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    returncode, stderr = progress.run_ffmpeg(cmd, total_duration_ms / 1000, 'Converting')
     if cover_path:
         cover_path.unlink(missing_ok=True)
     if chapters_meta_path:
         chapters_meta_path.unlink(missing_ok=True)
 
-    if proc.returncode != 0:
-        print(f"\n  ffmpeg error:\n{proc.stderr[-3000:]}")
+    if returncode != 0:
+        print(f"\n  ffmpeg error:\n{stderr[-3000:]}")
         sys.exit(1)
 
 
@@ -554,6 +556,8 @@ def main() -> None:
             print(f"  Input : {aax_path.name}")
 
         # Probe
+        progress.set_item(i, len(aax_files))
+        progress.stage('Reading file info')
         print("  Probing file…")
         probe_data = probe(aax_path, activation_bytes)
         if not probe_data:
@@ -586,7 +590,8 @@ def main() -> None:
         print(f"  Done  →  {output_path}  ({size_mb:.1f} MB)")
         # Machine-readable marker for the ABCC GUI (hidden from its log view),
         # used to chain converted files into the cleaner.
-        print(f"@@OUTPUT\t{output_path}", flush=True)
+        if progress.ENABLED:
+            print(f"@@OUTPUT\t{output_path}", flush=True)
 
     print(f"\n{hr}")
     if not args.info:
