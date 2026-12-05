@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -63,6 +63,93 @@ MODELS = [
 ]
 AUDIO_FILTER = "Audio Files (*.mp3 *.m4a *.aac *.wav *.flac *.ogg *.opus)"
 OUTPUT_MARKER = "@@OUTPUT\t"
+
+# ── Theme ──────────────────────────────────────────────────────────────────────
+# Charcoal / orange / white. Base colors sampled from the reference image;
+# the rest are shades derived from them.
+
+C_BG        = "#1c2122"   # window background (sampled)
+C_ORANGE    = "#f8991c"   # accent (sampled)
+C_WHITE     = "#ffffff"   # primary text (sampled)
+C_SURFACE   = "#262c2d"   # tab pane, secondary buttons
+C_FIELD     = "#141819"   # text inputs, log
+C_BORDER    = "#3a4244"
+C_MUTED     = "#9aa3a5"   # placeholders, secondary text
+C_ORANGE_HI = "#ffad42"   # hover
+C_ORANGE_LO = "#d9820f"   # pressed
+C_DISABLED  = "#5c6466"
+
+STYLESHEET = f"""
+QWidget {{ color: {C_WHITE}; font-size: 13px; }}
+QLabel#statusLabel {{ color: {C_ORANGE}; font-weight: 600; }}
+QLabel#bytesStatus {{ color: {C_MUTED}; }}
+
+QLineEdit, QPlainTextEdit {{
+    background: {C_FIELD}; border: 1px solid {C_BORDER}; border-radius: 5px;
+    padding: 4px 6px; selection-background-color: {C_ORANGE}; selection-color: {C_BG};
+}}
+QLineEdit:focus, QPlainTextEdit:focus {{ border: 1px solid {C_ORANGE}; }}
+QLineEdit:read-only {{ color: {C_MUTED}; }}
+
+QPushButton {{
+    background: {C_SURFACE}; border: 1px solid {C_BORDER}; border-radius: 5px;
+    padding: 5px 12px;
+}}
+QPushButton:hover {{ border-color: {C_ORANGE}; }}
+QPushButton:pressed {{ background: {C_FIELD}; }}
+QPushButton:disabled {{ color: {C_DISABLED}; border-color: {C_SURFACE}; }}
+
+QPushButton[primary="true"] {{
+    background: {C_ORANGE}; color: {C_BG}; border: none; font-weight: 700; padding: 6px 12px;
+}}
+QPushButton[primary="true"]:hover   {{ background: {C_ORANGE_HI}; }}
+QPushButton[primary="true"]:pressed {{ background: {C_ORANGE_LO}; }}
+QPushButton[primary="true"]:disabled {{ background: {C_SURFACE}; color: {C_DISABLED}; }}
+
+QTabWidget::pane {{
+    background: {C_SURFACE}; border: 1px solid {C_BORDER}; border-radius: 6px; top: -1px;
+}}
+QTabBar::tab {{
+    background: {C_BG}; color: {C_MUTED}; border: 1px solid {C_BORDER};
+    border-bottom: none; padding: 6px 16px; margin-right: 2px;
+    border-top-left-radius: 5px; border-top-right-radius: 5px;
+}}
+QTabBar::tab:selected {{ background: {C_SURFACE}; color: {C_WHITE}; border-top: 2px solid {C_ORANGE}; }}
+QTabBar::tab:hover:!selected {{ color: {C_WHITE}; }}
+
+QToolTip {{ background: {C_SURFACE}; color: {C_WHITE}; border: 1px solid {C_ORANGE}; }}
+"""
+
+
+def apply_theme(app: QApplication) -> None:
+    # Fusion draws every widget from the palette below, so combo boxes, spin
+    # boxes and checkboxes match the stylesheet (the native macOS style
+    # ignores most of it).
+    app.setStyle("Fusion")
+    pal = QPalette()
+    for role, color in {
+        QPalette.ColorRole.Window:          C_BG,
+        QPalette.ColorRole.WindowText:      C_WHITE,
+        QPalette.ColorRole.Base:            C_FIELD,
+        QPalette.ColorRole.AlternateBase:   C_SURFACE,
+        QPalette.ColorRole.Text:            C_WHITE,
+        QPalette.ColorRole.Button:          C_SURFACE,
+        QPalette.ColorRole.ButtonText:      C_WHITE,
+        QPalette.ColorRole.Highlight:       C_ORANGE,
+        QPalette.ColorRole.HighlightedText: C_BG,
+        QPalette.ColorRole.ToolTipBase:     C_SURFACE,
+        QPalette.ColorRole.ToolTipText:     C_WHITE,
+        QPalette.ColorRole.PlaceholderText: C_MUTED,
+        QPalette.ColorRole.Link:            C_ORANGE,
+        QPalette.ColorRole.Mid:             C_BORDER,
+        QPalette.ColorRole.Dark:            C_FIELD,
+        QPalette.ColorRole.Light:           C_BORDER,
+    }.items():
+        pal.setColor(role, QColor(color))
+    for role in (QPalette.ColorRole.Text, QPalette.ColorRole.WindowText, QPalette.ColorRole.ButtonText):
+        pal.setColor(QPalette.ColorGroup.Disabled, role, QColor(C_DISABLED))
+    app.setPalette(pal)
+    app.setStyleSheet(STYLESHEET)
 
 # ── File logging ───────────────────────────────────────────────────────────────
 # Inside an .app bundle the code directory is read-only, so logs go to the
@@ -196,6 +283,7 @@ class MainWindow(QWidget):
         right.addWidget(self.log_edit, stretch=1)
 
         self.status_label = QLabel("Idle")
+        self.status_label.setObjectName("statusLabel")
         right.addWidget(self.status_label)
 
         btn_row = QHBoxLayout()
@@ -225,6 +313,7 @@ class MainWindow(QWidget):
         save_bytes_btn.clicked.connect(self._save_bytes)
         lay.addLayout(_row(QLabel("Activation Bytes"), self.bytes_edit, save_bytes_btn, stretch_index=1))
         self.bytes_status = QLabel("")
+        self.bytes_status.setObjectName("bytesStatus")
         lay.addWidget(self.bytes_status)
 
         lay.addWidget(QLabel("File(s) or Folder"))
@@ -263,6 +352,7 @@ class MainWindow(QWidget):
         self.preview_btn = QPushButton("Preview Info")
         self.convert_btn = QPushButton("Convert")
         self.convert_btn.setDefault(True)
+        self.convert_btn.setProperty("primary", True)
         self.preview_btn.clicked.connect(lambda: self._start_convert(info_only=True))
         self.convert_btn.clicked.connect(lambda: self._start_convert(info_only=False))
         lay.addLayout(_row(self.preview_btn, self.convert_btn))
@@ -314,10 +404,12 @@ class MainWindow(QWidget):
         lay.addLayout(_row(self.wordlist_edit, wordlist_btn, wordlist_clear_btn, stretch_index=0))
 
         self.bundled_check = QCheckBox("Use bundled word list (profanity_wordlist.txt)")
+        self.bundled_check.setChecked(True)
         lay.addWidget(self.bundled_check)
 
         self.no_defaults_check = QCheckBox("Disable built-in word list")
         self.report_check = QCheckBox("Save report file")
+        self.report_check.setChecked(True)
         lay.addLayout(_row(self.no_defaults_check, self.report_check))
 
         self.clean_outdir_edit = QLineEdit()
@@ -327,6 +419,7 @@ class MainWindow(QWidget):
         lay.addLayout(_row(QLabel("Output folder"), self.clean_outdir_edit, outdir_btn, stretch_index=1))
 
         self.clean_btn = QPushButton("Clean Audio")
+        self.clean_btn.setProperty("primary", True)
         self.clean_btn.clicked.connect(self._start_clean)
         lay.addWidget(self.clean_btn)
 
@@ -370,6 +463,9 @@ class MainWindow(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "Select word list", filter="Text Files (*.txt)")
         if path:
             self.wordlist_edit.setText(path)
+            # The bundled list takes precedence when checked, so picking a
+            # custom list switches it off rather than being silently ignored.
+            self.bundled_check.setChecked(False)
 
     def _pick_folder_into(self, edit: QLineEdit) -> None:
         path = QFileDialog.getExistingDirectory(self, "Select output folder")
@@ -638,6 +734,7 @@ class MainWindow(QWidget):
 def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    apply_theme(app)
     if ICON_PATH.exists():
         app.setWindowIcon(QIcon(str(ICON_PATH)))
     window = MainWindow()
