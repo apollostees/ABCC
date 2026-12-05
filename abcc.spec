@@ -6,6 +6,7 @@ from PyInstaller.utils.hooks import collect_data_files
 datas = [
     ("profanity_wordlist.txt", "."),
     ("assets/icon.png", "assets"),
+    ("assets/logo_dark.png", "assets"),
 ]
 datas += collect_data_files("whisper")          # mel_filters.npz, *.tiktoken
 datas += collect_data_files("better_profanity") # its built-in word list

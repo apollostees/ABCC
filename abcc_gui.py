@@ -21,8 +21,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPalette
+from PySide6.QtCore import QRectF, QSize, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -52,6 +52,7 @@ def resource_path(name: str) -> Path:
 
 BUNDLED_WORDLIST = resource_path("profanity_wordlist.txt")
 ICON_PATH        = resource_path("assets/icon.png")
+LOGO_DARK_PATH   = resource_path("assets/logo_dark.png")
 
 BITRATES = ["128k", "192k", "256k", "320k"]
 MODELS = [
@@ -235,6 +236,38 @@ class JobWorker(QThread):
                 pass
 
 
+class LogoWidget(QWidget):
+    """Draws the logo at one fixed size (SIDE), centered in whatever space the
+    layout gives it. Every tab uses the same size, so the logo doesn't change
+    size when switching tabs; the minimum size reserves room for it, so the
+    window can't shrink small enough to crop it."""
+
+    SIDE   = 200
+    MARGIN = 12
+
+    def __init__(self, path: Path):
+        super().__init__()
+        self._pixmap = QPixmap(str(path)) if path.exists() else QPixmap()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.SIDE + 2 * self.MARGIN, self.SIDE + 2 * self.MARGIN)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, event) -> None:
+        if self._pixmap.isNull():
+            return
+        side = self.SIDE
+        x = (self.width() - side) / 2
+        y = (self.height() - side) / 2
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.drawPixmap(QRectF(x, y, side, side), self._pixmap, QRectF(self._pixmap.rect()))
+        p.end()
+
+
 # ── Small layout helpers ───────────────────────────────────────────────────────
 
 
@@ -357,7 +390,7 @@ class MainWindow(QWidget):
         self.convert_btn.clicked.connect(lambda: self._start_convert(info_only=False))
         lay.addLayout(_row(self.preview_btn, self.convert_btn))
 
-        lay.addStretch(1)
+        lay.addWidget(LogoWidget(LOGO_DARK_PATH), stretch=1)
         return tab
 
     # ── Clean tab (AB-CLEANER) ───────────────────────────────────────────────
@@ -423,7 +456,7 @@ class MainWindow(QWidget):
         self.clean_btn.clicked.connect(self._start_clean)
         lay.addWidget(self.clean_btn)
 
-        lay.addStretch(1)
+        lay.addWidget(LogoWidget(LOGO_DARK_PATH), stretch=1)
         return tab
 
     # ── log helpers ──────────────────────────────────────────────────────────
